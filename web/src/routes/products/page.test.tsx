@@ -2,6 +2,7 @@ import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
+import { api } from '@/lib/api/client'
 import { renderWithProviders } from '@/test/render'
 import type { ProductSummary } from '@/lib/api/products'
 import ProductsPage from '@/routes/products/page'
@@ -25,7 +26,7 @@ const airpods: ProductSummary = {
 const tv: ProductSummary = { ...airpods, id: 2, name: 'Sony Bravia TV', bestCents: 99900, pctVsTypical: null, typicalCents: null, warnings: [] }
 
 vi.mock('@/lib/api/client', () => ({
-  api: { get: vi.fn(() => Promise.resolve([airpods, tv])) },
+  api: { get: vi.fn(() => Promise.resolve([airpods, tv])), post: vi.fn(() => Promise.resolve(null)) },
 }))
 
 function renderPage() {
@@ -63,5 +64,14 @@ describe('ProductsPage', () => {
     await user.clear(screen.getByRole('searchbox', { name: 'Search products' }))
     await user.type(screen.getByRole('searchbox', { name: 'Search products' }), 'kettle')
     expect(screen.getByText('No products match "kettle".')).toBeInTheDocument()
+  })
+
+  it('starts a check of every product when you click Check all', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('AirPods Pro 3')
+
+    await user.click(screen.getByRole('button', { name: 'Check all' }))
+    expect(api.post).toHaveBeenCalledWith('/check')
   })
 })

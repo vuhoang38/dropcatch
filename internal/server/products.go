@@ -586,6 +586,21 @@ func (s *server) checkNow(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// checkAll checks every product that isn't paused, in the background.
+func (s *server) checkAll(w http.ResponseWriter, r *http.Request) {
+	if !s.checkingAll.CompareAndSwap(false, true) {
+		writeError(w, http.StatusConflict, "Already checking all products")
+		return
+	}
+	go func() {
+		defer s.checkingAll.Store(false)
+		if err := s.Checker.RunAll(context.Background()); err != nil {
+			log.Printf("check all: %v", err)
+		}
+	}()
+	w.WriteHeader(http.StatusAccepted)
+}
+
 func (s *server) preview(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		URL string `json:"url"`

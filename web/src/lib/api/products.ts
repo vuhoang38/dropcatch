@@ -183,6 +183,12 @@ export function useCheckNow(productId: number) {
   })
 }
 
+export function useCheckAll() {
+  return useMutation({
+    mutationFn: () => api.post<null>('/check'),
+  })
+}
+
 export function usePreviewLink() {
   return useMutation({
     mutationFn: (url: string) => api.post<Preview>('/preview', { url }),

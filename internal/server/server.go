@@ -36,7 +36,8 @@ type Deps struct {
 
 type server struct {
 	Deps
-	loginOpen atomic.Bool
+	loginOpen   atomic.Bool
+	checkingAll atomic.Bool
 
 	previewMu sync.Mutex
 	previews  map[string]cachedPreview // by canonical URL
@@ -57,6 +58,7 @@ func New(d Deps, static fs.FS) http.Handler {
 	mux.HandleFunc("DELETE /api/products/{id}", s.deleteProduct)
 	mux.HandleFunc("GET /api/products/{id}/history", s.history)
 	mux.HandleFunc("POST /api/products/{id}/check", s.checkNow)
+	mux.HandleFunc("POST /api/check", s.checkAll)
 	mux.HandleFunc("POST /api/products/{id}/links", s.addLink)
 	mux.HandleFunc("DELETE /api/links/{id}", s.deleteLink)
 	mux.HandleFunc("PATCH /api/variants/{id}", s.patchVariant)

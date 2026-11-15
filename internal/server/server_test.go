@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -416,4 +417,44 @@ func TestLoginSuccessMarksSessionOK(t *testing.T) {
 	}
 	st, _ := s.GetSession(context.Background(), "shopee")
 	t.Fatalf("session = %q, want ok", st)
+}
+
+func TestCheckAllSkipsPausedProducts(t *testing.T) {
+	h, s, _ := setup(t)
+	airpods := createAirpods(t, h)
+	code, body := do(t, h, "POST", "/api/products", `{"name":"Sony Bravia TV","links":[{"url":"https://fake.test/2","variantIds":["a"]}]}`)
+	if code != 201 {
+		t.Fatalf("create = %d %s", code, body)
+	}
+	tv := decode[ProductDetail](t, body)
+	if code, body := do(t, h, "PATCH", fmt.Sprintf("/api/products/%d", tv.ID), `{"paused":true}`); code >= 300 {
+		t.Fatalf("pause = %d %s", code, body)
+	}
+
+	if code, body := do(t, h, "POST", "/api/check", ""); code != 202 {
+		t.Fatalf("check all = %d %s", code, body)
+	}
+
+	ctx := context.Background()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := s.LatestReadings(ctx, airpods.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("check all never read AirPods")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got, err := s.LatestReadings(ctx, tv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("paused TV got readings %+v", got)
+	}
 }

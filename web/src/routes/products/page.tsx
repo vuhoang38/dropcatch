@@ -1,17 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
-import { Plus, Search } from 'lucide-react'
+import { Plus, RefreshCw, Search } from 'lucide-react'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { PageHeader } from '@/components/shared/page-header'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { productsQueryOptions } from '@/lib/api/products'
+import { productsQueryOptions, useCheckAll } from '@/lib/api/products'
 import { AddProductDialog } from '@/routes/products/components/add-product-dialog'
 import { ProductRow } from '@/routes/products/components/product-row'
 
 export default function ProductsPage() {
   const { data, isPending, isError, error } = useQuery(productsQueryOptions())
+  const checkAll = useCheckAll()
   const [adding, setAdding] = useState(false)
   const [search, setSearch] = useState('')
 
@@ -24,10 +26,27 @@ export default function ProductsPage() {
         title="Products"
         description="Real prices across Shopee, Lazada, Amazon and Courts, compared to what they usually cost."
         actions={
-          <Button onClick={() => setAdding(true)}>
-            <Plus />
-            Add product
-          </Button>
+          <>
+            {data && data.length > 0 && (
+              <Button
+                variant="outline"
+                disabled={checkAll.isPending}
+                onClick={() =>
+                  checkAll.mutate(undefined, {
+                    onSuccess: () => toast.success('Checking all products. Refresh in a few minutes to see new prices.'),
+                    onError: (error) => toast.error(error.message),
+                  })
+                }
+              >
+                <RefreshCw />
+                Check all
+              </Button>
+            )}
+            <Button onClick={() => setAdding(true)}>
+              <Plus />
+              Add product
+            </Button>
+          </>
         }
       />
 
