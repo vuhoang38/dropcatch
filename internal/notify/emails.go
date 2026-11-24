@@ -35,14 +35,8 @@ type DropAlert struct {
 func DropEmail(a DropAlert) (subject, text string) {
 	subject = fmt.Sprintf("%s dropped to %s (%d%% under typical)", a.Product, money.Format(a.NewCents), int(math.Round(a.DropPct)))
 
-	var where []string
-	for _, s := range []string{SiteName(a.Site), a.Seller, a.Variant} {
-		if s != "" {
-			where = append(where, s)
-		}
-	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n%s\n\n", a.Product, strings.Join(where, " · "))
+	fmt.Fprintf(&b, "%s\n%s\n\n", a.Product, where(a.Site, a.Seller, a.Variant))
 	fmt.Fprintf(&b, "Now: %s\n", money.Format(a.NewCents))
 	fmt.Fprintf(&b, "Typical price over the last %d days: %s\n", a.WindowDays, money.Format(a.TypicalCents))
 	fmt.Fprintf(&b, "That's %.1f%% under typical.\n", a.DropPct)
@@ -51,6 +45,32 @@ func DropEmail(a DropAlert) (subject, text string) {
 	}
 	fmt.Fprintf(&b, "\n%s\n", a.URL)
 	return subject, b.String()
+}
+
+type TargetAlert struct {
+	Product, Site, Seller, Variant, URL string
+	NewCents, TargetCents               int64
+}
+
+func TargetEmail(a TargetAlert) (subject, text string) {
+	subject = fmt.Sprintf("%s is %s, at or under your %s target", a.Product, money.Format(a.NewCents), money.Format(a.TargetCents))
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n%s\n\n", a.Product, where(a.Site, a.Seller, a.Variant))
+	fmt.Fprintf(&b, "Now: %s\n", money.Format(a.NewCents))
+	fmt.Fprintf(&b, "Your target: %s\n", money.Format(a.TargetCents))
+	fmt.Fprintf(&b, "\n%s\n", a.URL)
+	return subject, b.String()
+}
+
+// where names the listing: site, seller and variant, leaving out blanks.
+func where(site, seller, variant string) string {
+	var parts []string
+	for _, s := range []string{SiteName(site), seller, variant} {
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 func SessionEmail(site string, blocked bool) (subject, text string) {

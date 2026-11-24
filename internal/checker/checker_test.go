@@ -384,3 +384,91 @@ func TestBlockOnSiteWithoutLoginRetriesLater(t *testing.T) {
 		t.Fatalf("session = %q", st)
 	}
 }
+
+func (e *env) setTarget(t *testing.T, cents int64) {
+	t.Helper()
+	e.p.TargetCents = &cents
+	if err := e.s.UpdateProduct(context.Background(), e.p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *env) price(cents int64) {
+	e.r.next = func(string) (reader.Listing, error) { return listing(vp("a", cents, true)), nil }
+}
+
+func TestTargetEmailsOncePerDip(t *testing.T) {
+	e := setup(t)
+	e.setTarget(t, 25000)
+	e.price(25000) // at the target counts
+	e.check(t)
+	want := "AirPods Pro 3 is $250.00, at or under your $250.00 target"
+	if len(e.mail.subjects) != 1 || e.mail.subjects[0] != want {
+		t.Fatalf("mail = %v", e.mail.subjects)
+	}
+	e.price(24000) // lower still, same dip
+	e.check(t)
+	if len(e.mail.subjects) != 1 {
+		t.Fatalf("emailed again during the same dip: %v", e.mail.subjects)
+	}
+
+	e.price(26000)
+	e.check(t)
+	e.price(24900)
+	e.check(t)
+	if len(e.mail.subjects) != 2 || e.mail.subjects[1] != "AirPods Pro 3 is $249.00, at or under your $250.00 target" {
+		t.Fatalf("second dip: mail = %v", e.mail.subjects)
+	}
+}
+
+func TestNoTargetNoTargetEmail(t *testing.T) {
+	e := setup(t)
+	e.price(100)
+	e.check(t)
+	if len(e.mail.subjects) != 0 {
+		t.Fatalf("mail = %v", e.mail.subjects)
+	}
+}
+
+func TestTargetDipSurvivesAFailedListing(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	cheap, _ := e.s.CreateLink(ctx, e.p.ID, "https://fake.test/2", "fake", "AirPods Pro 3", "Other")
+	_, _ = e.s.UpsertVariant(ctx, store.Variant{LinkID: cheap.ID, ExternalID: "b", Name: "vb", Tracked: true})
+	cheapFails := false
+	e.r.next = func(url string) (reader.Listing, error) {
+		if url != "https://fake.test/2" {
+			return listing(vp("a", 26000, true)), nil
+		}
+		if cheapFails {
+			return reader.Listing{}, reader.ErrUnreadable
+		}
+		return listing(vp("b", 24000, true)), nil
+	}
+	e.setTarget(t, 25000)
+	e.check(t)
+	if len(e.mail.subjects) != 1 {
+		t.Fatalf("mail = %v", e.mail.subjects)
+	}
+
+	// Only the listing above the target reads. The cheap one may still be
+	// under, so the dip goes on.
+	cheapFails = true
+	e.check(t)
+	cheapFails = false
+	e.check(t)
+	if len(e.mail.subjects) != 1 {
+		t.Fatalf("a failed listing started a new dip: %v", e.mail.subjects)
+	}
+}
+
+func TestTargetEmailIsRemembered(t *testing.T) {
+	e := setup(t)
+	e.setTarget(t, 25000)
+	e.price(24000)
+	e.check(t)
+	p, _ := e.s.GetProduct(context.Background(), e.p.ID)
+	if !p.TargetAlerted {
+		t.Fatalf("product = %+v", p)
+	}
+}

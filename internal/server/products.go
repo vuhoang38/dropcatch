@@ -78,7 +78,9 @@ type ProductDetail struct {
 	ProductSummary
 	Settings  AlertSettings `json:"settings"`
 	Overrides Overrides     `json:"overrides"`
-	Links     []LinkDetail  `json:"links"`
+	// Email when the best price is at or under this. Nil means no target.
+	TargetCents *int64       `json:"targetCents"`
+	Links       []LinkDetail `json:"links"`
 }
 
 type HistoryPoint struct {
@@ -240,6 +242,7 @@ func (s *server) detail(ctx context.Context, id int64) (ProductDetail, error) {
 		ProductSummary: sum,
 		Settings:       AlertSettings{DropPct: params.DropPct, WindowDays: params.WindowDays, MinHistoryDays: params.MinHistoryDays},
 		Overrides:      Overrides{DropPct: p.DropPct, WindowDays: p.WindowDays, MinHistoryDays: p.MinHistoryDays},
+		TargetCents:    p.TargetCents,
 		Links:          []LinkDetail{},
 	}
 	for _, l := range st.links {
@@ -454,6 +457,18 @@ func (s *server) patchProduct(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(raw, &p.MinHistoryDays) != nil || (p.MinHistoryDays != nil && *p.MinHistoryDays < 0) {
 			bad("minimum history days")
 			return
+		}
+	}
+	if raw, ok := in["targetCents"]; ok {
+		old := p.TargetCents
+		p.TargetCents = nil
+		if json.Unmarshal(raw, &p.TargetCents) != nil || (p.TargetCents != nil && *p.TargetCents <= 0) {
+			bad("target price")
+			return
+		}
+		// A new target starts fresh, so a price already under it emails.
+		if (old == nil) != (p.TargetCents == nil) || (old != nil && *old != *p.TargetCents) {
+			p.TargetAlerted = false
 		}
 	}
 	if err := s.Store.UpdateProduct(r.Context(), p); err != nil {

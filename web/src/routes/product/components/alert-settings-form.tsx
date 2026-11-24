@@ -20,6 +20,7 @@ export function AlertSettingsForm({ product }: { product: ProductDetail }) {
     windowDays: product.overrides.windowDays?.toString() ?? '',
     minHistoryDays: product.overrides.minHistoryDays?.toString() ?? '',
   })
+  const [target, setTarget] = useState(product.targetCents === null ? '' : (product.targetCents / 100).toString())
   const update = useUpdateProduct(product.id)
 
   function value(key: Field) {
@@ -31,6 +32,7 @@ export function AlertSettingsForm({ product }: { product: ProductDetail }) {
       dropPct: value('dropPct'),
       windowDays: value('windowDays'),
       minHistoryDays: value('minHistoryDays'),
+      targetCents: target.trim() === '' ? null : Math.round(Number(target) * 100),
     })
     toast.success('Alert settings saved.')
   }
@@ -70,6 +72,24 @@ export function AlertSettingsForm({ product }: { product: ProductDetail }) {
             </Button>
           </div>
         ))}
+      </div>
+      <div className="grid content-start gap-2 sm:max-w-xs">
+        <Label htmlFor="alert-target">Alert at or under this price</Label>
+        <div className="flex items-center gap-2">
+          <span className="text-caption text-muted-foreground">$</span>
+          <Input
+            id="alert-target"
+            type="number"
+            min={0}
+            step="0.01"
+            value={target}
+            placeholder="no target"
+            onChange={(event) => setTarget(event.target.value)}
+          />
+        </div>
+        <span className="text-caption text-muted-foreground">
+          Emails once when the best price reaches it, and again after it goes back up and dips again.
+        </span>
       </div>
       {update.isError ? <p className="text-caption text-destructive">{update.error.message}</p> : null}
       <Button

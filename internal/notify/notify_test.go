@@ -78,6 +78,21 @@ func TestDropEmail(t *testing.T) {
 	}
 }
 
+func TestTargetEmail(t *testing.T) {
+	subject, text := TargetEmail(TargetAlert{
+		Product: "XG27UCDMG", Site: "lazada", Seller: "ASUS Official Store", Variant: "XG27UCDMG / 27 Inches",
+		URL: "https://www.lazada.sg/products/pdp-i1.html", NewCents: 118000, TargetCents: 120000,
+	})
+	if subject != "XG27UCDMG is $1,180.00, at or under your $1,200.00 target" {
+		t.Fatalf("subject = %q", subject)
+	}
+	for _, want := range []string{"Lazada · ASUS Official Store · XG27UCDMG / 27 Inches", "Now: $1,180.00", "Your target: $1,200.00", "https://www.lazada.sg/products/pdp-i1.html"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text missing %q:\n%s", want, text)
+		}
+	}
+}
+
 type recorder struct{ sent []string }
 
 func (r *recorder) Send(ctx context.Context, to, subject, text string) error {

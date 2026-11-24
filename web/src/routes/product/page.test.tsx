@@ -24,6 +24,7 @@ const detail: ProductDetail = {
   warnings: [],
   settings: { dropPct: 15, windowDays: 30, minHistoryDays: 2 },
   overrides: { dropPct: 15, windowDays: null, minHistoryDays: null },
+  targetCents: null,
   links: [
     {
       id: 7,
@@ -99,6 +100,32 @@ describe('ProductPage', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Use default drop %' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save alert settings' }))
 
-    expect(api.patch).toHaveBeenCalledWith('/products/1', { dropPct: null, windowDays: null, minHistoryDays: null })
+    expect(api.patch).toHaveBeenCalledWith('/products/1', {
+      dropPct: null,
+      windowDays: null,
+      minHistoryDays: null,
+      targetCents: null,
+    })
+  })
+
+  it('saves a target price in cents', async () => {
+    renderPage()
+    await userEvent.type(await screen.findByLabelText('Alert at or under this price'), '1199.99')
+    await userEvent.click(screen.getByRole('button', { name: 'Save alert settings' }))
+
+    expect(api.patch).toHaveBeenCalledWith('/products/1', expect.objectContaining({ targetCents: 119999 }))
+  })
+
+  it('shows the target you set and clears it when you empty the field', async () => {
+    vi.mocked(api.get).mockImplementation((path: string) =>
+      Promise.resolve(path.endsWith('/history') ? history : { ...detail, targetCents: 120000 }),
+    )
+    renderPage()
+    const field = await screen.findByLabelText('Alert at or under this price')
+    expect(field).toHaveValue(1200)
+
+    await userEvent.clear(field)
+    await userEvent.click(screen.getByRole('button', { name: 'Save alert settings' }))
+    expect(api.patch).toHaveBeenCalledWith('/products/1', expect.objectContaining({ targetCents: null }))
   })
 })

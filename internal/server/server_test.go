@@ -131,6 +131,38 @@ func TestPatchOverrides(t *testing.T) {
 	}
 }
 
+func TestPatchTarget(t *testing.T) {
+	h, s, _ := setup(t)
+	createAirpods(t, h)
+	ctx := context.Background()
+	code, body := do(t, h, "PATCH", "/api/products/1", `{"targetCents":120000}`)
+	p := decode[ProductDetail](t, body)
+	if code != 200 || p.TargetCents == nil || *p.TargetCents != 120000 {
+		t.Fatalf("patch = %d %s", code, body)
+	}
+
+	// Saving the same target keeps the dip. A new one starts fresh.
+	_ = s.SetTargetAlerted(ctx, 1, true)
+	do(t, h, "PATCH", "/api/products/1", `{"targetCents":120000,"dropPct":15}`)
+	if got, _ := s.GetProduct(ctx, 1); !got.TargetAlerted {
+		t.Fatalf("same target reset the dip: %+v", got)
+	}
+	do(t, h, "PATCH", "/api/products/1", `{"targetCents":110000}`)
+	if got, _ := s.GetProduct(ctx, 1); got.TargetAlerted || *got.TargetCents != 110000 {
+		t.Fatalf("new target kept the dip: %+v", got)
+	}
+
+	_, body = do(t, h, "PATCH", "/api/products/1", `{"targetCents":null}`)
+	if p := decode[ProductDetail](t, body); p.TargetCents != nil {
+		t.Fatalf("clear = %s", body)
+	}
+	for _, bad := range []string{`{"targetCents":0}`, `{"targetCents":-5}`, `{"targetCents":12.5}`} {
+		if code, _ := do(t, h, "PATCH", "/api/products/1", bad); code != 400 {
+			t.Errorf("%s = %d, want 400", bad, code)
+		}
+	}
+}
+
 func TestSummaryBestAndTypical(t *testing.T) {
 	h, s, _ := setup(t)
 	createAirpods(t, h)

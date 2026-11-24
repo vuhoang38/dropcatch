@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS products (
     window_days        INTEGER,
     min_history_days   INTEGER,
     last_alerted_cents INTEGER,
+    target_cents       INTEGER,
+    target_alerted     INTEGER NOT NULL DEFAULT 0,
     created_at         INTEGER NOT NULL
 );
 

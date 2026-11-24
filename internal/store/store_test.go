@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -289,5 +291,55 @@ func TestLatestLinkURL(t *testing.T) {
 	_ = s.SetLinkResult(ctx, old.ID, LinkOK, "", time.Unix(1_800_000_000, 0))
 	if u, _ := s.LatestLinkURL(ctx, "shopee"); u != "https://shopee.sg/product/1/1" {
 		t.Fatalf("latest = %q", u)
+	}
+}
+
+func TestTargetRoundTrip(t *testing.T) {
+	s, ctx := newStore(t), context.Background()
+	p, _, _ := seed(t, s)
+	target := int64(120000)
+	p.TargetCents, p.TargetAlerted = &target, true
+	if err := s.UpdateProduct(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetProduct(ctx, p.ID)
+	if got.TargetCents == nil || *got.TargetCents != 120000 || !got.TargetAlerted {
+		t.Fatalf("product = %+v", got)
+	}
+	if err := s.SetTargetAlerted(ctx, p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetProduct(ctx, p.ID); got.TargetAlerted || got.TargetCents == nil {
+		t.Fatalf("product = %+v", got)
+	}
+}
+
+func TestOpenAddsTargetColumnsToOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The products table as it was before target prices.
+	_, err = db.Exec(`CREATE TABLE products (
+		id INTEGER PRIMARY KEY, name TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0,
+		drop_pct REAL, window_days INTEGER, min_history_days INTEGER,
+		last_alerted_cents INTEGER, created_at INTEGER NOT NULL);
+		INSERT INTO products (name, created_at) VALUES ('XG27UCDMG', 1);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 { // opening again must not try to add the columns twice
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.GetProduct(context.Background(), 1)
+		s.Close()
+		if err != nil || p.Name != "XG27UCDMG" || p.TargetCents != nil || p.TargetAlerted {
+			t.Fatalf("product = %+v, %v", p, err)
+		}
 	}
 }

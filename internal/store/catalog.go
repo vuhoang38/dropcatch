@@ -18,7 +18,11 @@ type Product struct {
 	MinHistoryDays *int
 	// The price of the last drop email, for the no spam rule.
 	LastAlertedCents *int64
-	CreatedAt        time.Time
+	// Email when the best price is at or under this. Nil means no target.
+	TargetCents *int64
+	// Whether the target email for the current dip went out already.
+	TargetAlerted bool
+	CreatedAt     time.Time
 }
 
 type LinkStatus string
@@ -51,16 +55,17 @@ type Variant struct {
 	Gone       bool
 }
 
-const productCols = `id, name, paused, drop_pct, window_days, min_history_days, last_alerted_cents, created_at`
+const productCols = `id, name, paused, drop_pct, window_days, min_history_days, last_alerted_cents, target_cents, target_alerted, created_at`
 
 func scanProduct(row interface{ Scan(...any) error }) (Product, error) {
 	var (
 		p                      Product
 		drop                   sql.NullFloat64
 		window, minHist, alert sql.NullInt64
+		target                 sql.NullInt64
 		created                int64
 	)
-	err := row.Scan(&p.ID, &p.Name, &p.Paused, &drop, &window, &minHist, &alert, &created)
+	err := row.Scan(&p.ID, &p.Name, &p.Paused, &drop, &window, &minHist, &alert, &target, &p.TargetAlerted, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrNotFound
 	}
@@ -77,6 +82,9 @@ func scanProduct(row interface{ Scan(...any) error }) (Product, error) {
 	}
 	if alert.Valid {
 		p.LastAlertedCents = &alert.Int64
+	}
+	if target.Valid {
+		p.TargetCents = &target.Int64
 	}
 	p.CreatedAt = time.Unix(created, 0)
 	return p, err
@@ -114,9 +122,11 @@ func (s *Store) ListProducts(ctx context.Context) ([]Product, error) {
 
 func (s *Store) UpdateProduct(ctx context.Context, p Product) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE products SET name = ?, paused = ?, drop_pct = ?, window_days = ?, min_history_days = ?, last_alerted_cents = ?
+		`UPDATE products SET name = ?, paused = ?, drop_pct = ?, window_days = ?, min_history_days = ?, last_alerted_cents = ?,
+		 target_cents = ?, target_alerted = ?
 		 WHERE id = ?`,
-		p.Name, p.Paused, p.DropPct, p.WindowDays, p.MinHistoryDays, p.LastAlertedCents, p.ID)
+		p.Name, p.Paused, p.DropPct, p.WindowDays, p.MinHistoryDays, p.LastAlertedCents,
+		p.TargetCents, p.TargetAlerted, p.ID)
 	return mustAffect(res, err)
 }
 
@@ -264,6 +274,12 @@ func (s *Store) ListVariants(ctx context.Context, linkID int64) ([]Variant, erro
 // looked at it.
 func (s *Store) SetVariantTracked(ctx context.Context, id int64, tracked bool) error {
 	return mustAffect(s.db.ExecContext(ctx, `UPDATE variants SET tracked = ?, is_new = 0 WHERE id = ?`, tracked, id))
+}
+
+// SetTargetAlerted stores the target email state without touching your
+// settings.
+func (s *Store) SetTargetAlerted(ctx context.Context, productID int64, alerted bool) error {
+	return mustAffect(s.db.ExecContext(ctx, `UPDATE products SET target_alerted = ? WHERE id = ?`, alerted, productID))
 }
 
 // SetLastAlerted stores the no spam state without touching your settings.

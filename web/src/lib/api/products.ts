@@ -57,6 +57,8 @@ export type LinkDetail = {
 export type ProductDetail = ProductSummary & {
   settings: AlertSettings
   overrides: Overrides
+  /** Email when the best price is at or under this. Null means no target. */
+  targetCents: number | null
   links: LinkDetail[]
 }
 
@@ -134,6 +136,7 @@ export type ProductPatch = {
   dropPct?: number | null
   windowDays?: number | null
   minHistoryDays?: number | null
+  targetCents?: number | null
 }
 
 export function useUpdateProduct(id: number) {

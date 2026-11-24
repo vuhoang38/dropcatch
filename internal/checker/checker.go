@@ -117,6 +117,7 @@ func (c *Checker) CheckProduct(ctx context.Context, productID int64) error {
 		readings []found
 		errs     []error
 		read     = 0
+		complete = true // every link read fine
 	)
 	for _, l := range links {
 		paused, err := c.sitePaused(ctx, l.Site)
@@ -124,20 +125,22 @@ func (c *Checker) CheckProduct(ctx context.Context, productID int64) error {
 			return err
 		}
 		if paused {
+			complete = false
 			continue
 		}
 		if read > 0 && c.Sleep != nil {
 			c.Sleep(0)
 		}
 		read++
-		got, err := c.checkLink(ctx, p, l)
+		got, ok, err := c.checkLink(ctx, p, l)
 		if err != nil {
 			errs = append(errs, err)
 		}
+		complete = complete && ok && err == nil
 		readings = append(readings, got...)
 	}
 
-	if err := c.evaluate(ctx, p, readings); err != nil {
+	if err := c.evaluate(ctx, p, readings, complete); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -162,11 +165,13 @@ func (c *Checker) sitePaused(ctx context.Context, site string) (bool, error) {
 	return false, nil
 }
 
-func (c *Checker) checkLink(ctx context.Context, p store.Product, l store.Link) ([]found, error) {
+// checkLink reads one link and records what it found. ok reports whether
+// the page read fine.
+func (c *Checker) checkLink(ctx context.Context, p store.Product, l store.Link) (got []found, ok bool, err error) {
 	now := c.Now()
 	variants, err := c.Store.ListVariants(ctx, l.ID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var want []string
 	for _, v := range variants {
@@ -188,11 +193,11 @@ func (c *Checker) checkLink(ctx context.Context, p store.Product, l store.Link) 
 		err = badTracked(listing, variants)
 	}
 	if err != nil {
-		return nil, c.recordFailure(ctx, p, l, err, now)
+		return nil, false, c.recordFailure(ctx, p, l, err, now)
 	}
 
 	if err := c.Store.SetLinkResult(ctx, l.ID, store.LinkOK, "", now); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	_ = c.Store.LogCheck(ctx, l.ID, now, true, "")
 	if listing.Title != "" && (listing.Title != l.Title || listing.Seller != l.Seller) {
@@ -203,7 +208,8 @@ func (c *Checker) checkLink(ctx context.Context, p store.Product, l store.Link) 
 	c.clear(ctx, "link:"+strconv.FormatInt(l.ID, 10))
 	c.clear(ctx, "session:"+l.Site)
 
-	return c.reconcile(ctx, l, variants, listing, now)
+	got, err = c.reconcile(ctx, l, variants, listing, now)
+	return got, true, err
 }
 
 // badTracked fails the link when a variant you track has no usable price.
@@ -363,7 +369,9 @@ func AlertInput(ctx context.Context, s *store.Store, p store.Product, now time.T
 	return in, nil
 }
 
-func (c *Checker) evaluate(ctx context.Context, p store.Product, readings []found) error {
+// evaluate applies the drop rule and the target price rule to the cheapest
+// in stock reading. complete says every link read fine this check.
+func (c *Checker) evaluate(ctx context.Context, p store.Product, readings []found, complete bool) error {
 	var best *found
 	for i := range readings {
 		r := &readings[i]
@@ -371,6 +379,10 @@ func (c *Checker) evaluate(ctx context.Context, p store.Product, readings []foun
 			best = r
 		}
 	}
+	return errors.Join(c.dropAlert(ctx, p, best), c.targetAlert(ctx, p, best, complete))
+}
+
+func (c *Checker) dropAlert(ctx context.Context, p store.Product, best *found) error {
 	var current *int64
 	if best != nil {
 		current = &best.reading.BestCents
@@ -400,6 +412,36 @@ func (c *Checker) evaluate(ctx context.Context, p store.Product, readings []foun
 	}
 	if !samePtr(p.LastAlertedCents, res.LastAlertedCents) {
 		return c.Store.SetLastAlerted(ctx, p.ID, res.LastAlertedCents)
+	}
+	return nil
+}
+
+func (c *Checker) targetAlert(ctx context.Context, p store.Product, best *found, complete bool) error {
+	if p.TargetCents == nil {
+		return nil
+	}
+	var current *int64
+	if best != nil {
+		current = &best.reading.BestCents
+	}
+	send, alerted := alert.Target(current, complete, *p.TargetCents, p.TargetAlerted)
+	if send {
+		subject, text := notify.TargetEmail(notify.TargetAlert{
+			Product: p.Name, Site: best.link.Site, Seller: best.link.Seller, Variant: best.variant.Name,
+			URL: best.link.URL, NewCents: best.reading.BestCents, TargetCents: *p.TargetCents,
+		})
+		settings, err := c.Store.GetSettings(ctx)
+		if err != nil {
+			return err
+		}
+		// Leave the state alone when the email fails, so it retries.
+		if err := c.Mailer.Send(ctx, settings.Email, subject, text); err != nil {
+			return fmt.Errorf("target email: %w", err)
+		}
+		log.Printf("target email sent: %s", subject)
+	}
+	if alerted != p.TargetAlerted {
+		return c.Store.SetTargetAlerted(ctx, p.ID, alerted)
 	}
 	return nil
 }
