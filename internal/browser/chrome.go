@@ -50,6 +50,8 @@ type Chrome struct {
 	tab  context.Context // the one tab; nil until started
 	stop func()          // shuts Chrome down
 
+	savedCookies []byte // what the session cookie file holds now
+
 	capMu   sync.Mutex
 	capture []string
 	hits    map[network.RequestID]string
@@ -80,11 +82,13 @@ func (c *Chrome) Start() error {
 func (c *Chrome) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.shutdown()
+	c.shutdown("Dropcatch is stopping")
 }
 
-func (c *Chrome) shutdown() {
+// shutdown closes Chrome and logs why, so a restart shows in the log.
+func (c *Chrome) shutdown(why string) {
 	if c.stop != nil {
+		log.Printf("chrome: closing, %s", why)
 		c.stop()
 	}
 	c.tab, c.stop = nil, nil
@@ -93,16 +97,20 @@ func (c *Chrome) shutdown() {
 // ensure makes sure Chrome is running and its tab answers, relaunching it if
 // it crashed or you closed the window.
 func (c *Chrome) ensure() error {
-	if c.tab != nil && c.tab.Err() == nil {
-		ping, cancel := context.WithTimeout(c.tab, 5*time.Second)
-		var u string
-		err := chromedp.Run(ping, chromedp.Location(&u))
-		cancel()
-		if err == nil {
-			return nil
+	if c.tab != nil {
+		why := "it quit"
+		if c.tab.Err() == nil {
+			ping, cancel := context.WithTimeout(c.tab, 5*time.Second)
+			var u string
+			err := chromedp.Run(ping, chromedp.Location(&u))
+			cancel()
+			if err == nil {
+				return nil
+			}
+			why = fmt.Sprintf("it stopped answering: %v", err)
 		}
+		c.shutdown(why)
 	}
-	c.shutdown()
 
 	opts := []chromedp.ExecAllocatorOption{
 		chromedp.ExecPath(c.cfg.ChromePath),
@@ -136,7 +144,9 @@ func (c *Chrome) ensure() error {
 		stop()
 		return fmt.Errorf("hide chrome window: %w", err)
 	}
+	c.restoreSessionCookies(tab)
 	c.tab, c.stop = tab, stop
+	log.Print("chrome: started")
 	return nil
 }
 
@@ -192,10 +202,12 @@ func (c *Chrome) Load(ctx context.Context, url string, capture []string) (reader
 		case ctx.Err() != nil:
 			err = ctx.Err()
 		default:
-			c.shutdown() // the browser is in a bad state; relaunch next time
+			// The browser is in a bad state; relaunch next time.
+			c.shutdown(fmt.Sprintf("loading %s failed: %v", url, err))
 			return page, err
 		}
 		c.blank()
+		c.saveSessionCookies()
 		return page, err
 	}
 
@@ -214,6 +226,7 @@ func (c *Chrome) Load(ctx context.Context, url string, capture []string) (reader
 		}
 	}
 	c.blank()
+	c.saveSessionCookies()
 	return page, nil
 }
 
@@ -275,8 +288,12 @@ func (c *Chrome) OpenVisible(ctx context.Context, url string, done func(cookies 
 			closed = true // you closed the window, or Chrome quit
 			break
 		}
+		// Save as you go. Once you close the window, its cookies are
+		// out of reach.
+		c.saveSessionCookies()
 		if done != nil && done(c.cookies(run)) {
 			time.Sleep(3 * time.Second) // let the site finish its redirects
+			c.saveSessionCookies()
 			break
 		}
 	}
@@ -293,7 +310,7 @@ func (c *Chrome) OpenVisible(ctx context.Context, url string, done func(cookies 
 	}
 	// You closed the window. Relaunch now, while you're switching away
 	// anyway, rather than taking focus during a later check.
-	c.shutdown()
+	c.shutdown("you closed the window")
 	return c.ensure()
 }
 
