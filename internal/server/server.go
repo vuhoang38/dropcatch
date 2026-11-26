@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -72,7 +73,43 @@ func New(d Deps, static fs.FS) http.Handler {
 		writeError(w, http.StatusNotFound, "Not found")
 	})
 	mux.Handle("/", spa(static))
-	return mux
+	return guard(mux)
+}
+
+// guard keeps the dashboard to your own browser. Anything on your Mac can
+// reach 127.0.0.1, and so can a website you visit, by pointing its own
+// name at 127.0.0.1 (DNS rebinding). The browser still sends that name as
+// the Host, so only loopback names get through. A page on another site can
+// also send changes here without reading the answer, so cross site POSTs,
+// PUTs, PATCHes and DELETEs are refused too.
+func guard(next http.Handler) http.Handler {
+	cross := http.NewCrossOriginProtection()
+	cross.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusForbidden, "Requests from other sites aren't allowed")
+	}))
+	next = cross.Handler(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !loopbackHost(r.Host) {
+			writeError(w, http.StatusForbidden, "Open Dropcatch at http://127.0.0.1 or http://dropcatch.localhost")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// loopbackHost reports whether a Host header names this machine. Browsers
+// resolve localhost and every name under .localhost to loopback themselves,
+// so no website can claim one.
+func loopbackHost(host string) bool {
+	name := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		name = h
+	}
+	name = strings.ToLower(strings.Trim(name, "[]"))
+	if ip := net.ParseIP(name); ip != nil {
+		return ip.IsLoopback()
+	}
+	return name == "localhost" || strings.HasSuffix(name, ".localhost")
 }
 
 // spa serves built files, and index.html for any other path so client side

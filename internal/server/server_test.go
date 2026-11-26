@@ -66,9 +66,64 @@ func do(t *testing.T, h http.Handler, method, path, body string) (int, string) {
 		r = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(method, path, r)
+	req.Host = "127.0.0.1:8080"
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	return w.Code, w.Body.String()
+}
+
+// doFrom sends a request the way a browser would, with the given Host and
+// extra headers.
+func doFrom(t *testing.T, h http.Handler, method, path, host string, headers map[string]string) int {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	req.Host = host
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w.Code
+}
+
+func TestOnlyLoopbackHostsReachTheDashboard(t *testing.T) {
+	h, _, _ := setup(t)
+	for _, host := range []string{"127.0.0.1:8080", "localhost:8080", "dropcatch.localhost:8080", "[::1]:8080", "127.0.0.1", "LOCALHOST:8080"} {
+		if code := doFrom(t, h, "GET", "/api/products", host, nil); code != 200 {
+			t.Errorf("Host %s = %d, want 200", host, code)
+		}
+	}
+	// DNS rebinding points an attacker's name at 127.0.0.1. The browser
+	// still sends that name as the Host.
+	for _, host := range []string{"evil.example:8080", "evil.example", "127.0.0.1.evil.example:8080", "localhost.evil.example", "", "10.0.0.5:8080"} {
+		for _, path := range []string{"/api/products", "/api/settings", "/"} {
+			if code := doFrom(t, h, "GET", path, host, nil); code != http.StatusForbidden {
+				t.Errorf("Host %q %s = %d, want 403", host, path, code)
+			}
+		}
+	}
+}
+
+func TestCrossSiteChangesRejected(t *testing.T) {
+	h, _, _ := setup(t)
+	const host = "127.0.0.1:8080"
+	cases := []struct {
+		name    string
+		headers map[string]string
+		allowed bool
+	}{
+		{"another site", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, false},
+		{"another site, old browser", map[string]string{"Origin": "https://evil.example"}, false},
+		{"the dashboard itself", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "http://127.0.0.1:8080"}, true},
+		{"curl or a script", nil, true},
+	}
+	for _, c := range cases {
+		// An empty preview body is a 400 once past the guard.
+		code := doFrom(t, h, "POST", "/api/preview", host, c.headers)
+		if (code != http.StatusForbidden) != c.allowed {
+			t.Errorf("%s: POST = %d, allowed should be %v", c.name, code, c.allowed)
+		}
+	}
 }
 
 func decode[T any](t *testing.T, s string) T {
