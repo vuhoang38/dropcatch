@@ -3,6 +3,9 @@ package browser
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -24,8 +27,14 @@ import (
 // Lazada. So Dropcatch keeps its own copy of the session cookies, updated
 // after every page load, and puts them back each time Chrome starts.
 //
-// The copy sits in the profile, next to Chrome's own cookies.
-const sessionCookieFile = "dropcatch-session-cookies.json"
+// The copy sits in the profile, next to Chrome's own cookies. It's encrypted
+// with a key kept in your Keychain, so a backup or a copy of the file doesn't
+// carry your logins.
+const sessionCookieFile = "dropcatch-session-cookies"
+
+// sealedMagic starts an encrypted cookie file. A file without it is the plain
+// JSON written before encryption.
+var sealedMagic = []byte("DCK1")
 
 func (c *Chrome) cookiePath() string {
 	return filepath.Join(c.cfg.ProfileDir, sessionCookieFile)
@@ -44,7 +53,11 @@ func (c *Chrome) saveSessionCookies() {
 	if err != nil {
 		return // Chrome is in trouble; keep the last copy
 	}
-	b, err := writeSessionCookies(c.cookiePath(), cs, c.savedCookies)
+	key, err := c.cookieKey()
+	if err != nil {
+		return // never fall back to plain text
+	}
+	b, err := writeSessionCookies(c.cookiePath(), key, cs, c.savedCookies)
 	if err != nil {
 		log.Printf("chrome: save session cookies: %v", err)
 		return
@@ -57,7 +70,16 @@ func (c *Chrome) saveSessionCookies() {
 // restoreSessionCookies puts the saved session cookies back into a Chrome
 // that just started.
 func (c *Chrome) restoreSessionCookies(ctx context.Context) {
-	ps, err := readSessionCookies(c.cookiePath())
+	// The plain file from before encryption. The next save encrypts it.
+	old := filepath.Join(c.cfg.ProfileDir, "dropcatch-session-cookies.json")
+	if _, err := os.Stat(c.cookiePath()); errors.Is(err, fs.ErrNotExist) {
+		_ = os.Rename(old, c.cookiePath())
+	}
+	key, err := c.cookieKey()
+	if err != nil {
+		return
+	}
+	ps, err := readSessionCookies(c.cookiePath(), key)
 	if err != nil {
 		log.Printf("chrome: read session cookies: %v", err)
 		return
@@ -72,10 +94,10 @@ func (c *Chrome) restoreSessionCookies(ctx context.Context) {
 	}
 }
 
-// writeSessionCookies writes the session cookies in cs to path, readable only
-// by you, since they hold your logins. It skips the write when the result
-// matches last, and returns what it wrote, or nil when it skipped.
-func writeSessionCookies(path string, cs []*network.Cookie, last []byte) ([]byte, error) {
+// writeSessionCookies encrypts the session cookies in cs with key and writes
+// them to path, readable only by you. It skips the write when the cookies
+// match last, and returns the cookies as JSON, or nil when it skipped.
+func writeSessionCookies(path string, key []byte, cs []*network.Cookie, last []byte) ([]byte, error) {
 	keep := []*network.Cookie{}
 	for _, ck := range cs {
 		if ck.Session {
@@ -89,8 +111,12 @@ func writeSessionCookies(path string, cs []*network.Cookie, last []byte) ([]byte
 	if bytes.Equal(b, last) {
 		return nil, nil
 	}
+	sealed, err := seal(key, b)
+	if err != nil {
+		return nil, err
+	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := os.WriteFile(tmp, sealed, 0o600); err != nil {
 		return nil, err
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -99,15 +125,20 @@ func writeSessionCookies(path string, cs []*network.Cookie, last []byte) ([]byte
 	return b, nil
 }
 
-// readSessionCookies reads the cookie file back as cookies Chrome can set.
-// No file means nothing saved yet.
-func readSessionCookies(path string) ([]*network.CookieParam, error) {
+// readSessionCookies decrypts the cookie file back into cookies Chrome can
+// set. No file means nothing saved yet.
+func readSessionCookies(path string, key []byte) ([]*network.CookieParam, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if bytes.HasPrefix(b, sealedMagic) {
+		if b, err = open(key, b[len(sealedMagic):]); err != nil {
+			return nil, err
+		}
 	}
 	var cs []*network.Cookie
 	if err := json.Unmarshal(b, &cs); err != nil {
@@ -135,4 +166,39 @@ func readSessionCookies(path string) ([]*network.CookieParam, error) {
 		ps = append(ps, p)
 	}
 	return ps, nil
+}
+
+// seal encrypts b with AES-GCM under a fresh random nonce.
+func seal(key, b []byte) ([]byte, error) {
+	gcm, err := newGCM(key)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	out := append(bytes.Clone(sealedMagic), nonce...)
+	return gcm.Seal(out, nonce, b, sealedMagic), nil
+}
+
+// open reverses seal. It fails if the key is wrong or the file was changed.
+func open(key, sealed []byte) ([]byte, error) {
+	gcm, err := newGCM(key)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < gcm.NonceSize() {
+		return nil, errors.New("cookie file is cut short")
+	}
+	nonce, rest := sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():]
+	return gcm.Open(nil, nonce, rest, sealedMagic)
+}
+
+func newGCM(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
 }

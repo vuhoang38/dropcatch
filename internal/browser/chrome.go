@@ -39,6 +39,9 @@ type Config struct {
 	ProfileDir string
 	Settle     time.Duration // wait after navigation before reading; default 6s
 	Timeout    time.Duration // give up on one page load after this; default 90s
+	// CookieKey returns the key for the session cookie file; default
+	// KeychainKey.
+	CookieKey func() ([]byte, error)
 }
 
 // Chrome keeps one Chrome process and one tab alive, and runs one page load
@@ -51,6 +54,8 @@ type Chrome struct {
 	stop func()          // shuts Chrome down
 
 	savedCookies []byte // what the session cookie file holds now
+	key          []byte // for the session cookie file, once the Keychain answers
+	keyErr       string // the last key failure, so it's logged once
 
 	capMu   sync.Mutex
 	capture []string
@@ -66,6 +71,9 @@ func New(cfg Config) *Chrome {
 	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 90 * time.Second
+	}
+	if cfg.CookieKey == nil {
+		cfg.CookieKey = KeychainKey
 	}
 	return &Chrome{cfg: cfg}
 }
